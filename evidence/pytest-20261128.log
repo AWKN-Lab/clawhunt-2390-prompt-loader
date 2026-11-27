@@ -1,2 +1,8 @@
-....................                                                     [100%]
-20 passed in 0.18s
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/hatch/workspace/goals/20/hidden_files/bid-optimize-20261127/2390-build
+collected 28 items
+
+tests/test_loader.py ............................                        [100%]
+
+============================== 28 passed in 0.43s ==============================

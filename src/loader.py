@@ -7,6 +7,20 @@ validation, ``<<<INPUT <name>>>>`` / ``<<<END>>>`` delimiter blocks with
 ``max_len`` truncation, and the two shared partials ``brand_voice`` and
 ``safety_rules``.  ``render()`` returns exactly ``[system, user]`` messages;
 the system message always carries the full ``safety_rules`` text.
+
+Security posture (GPT round 25, M7-M9):
+
+- M7 delimiter injection: user values are escaped before wrapping, so a
+  value containing ``<<<END>>>`` or ``<<<INPUT ...>>>`` cannot close or
+  open a delimiter block (escape, not reject).
+- M8 disk version check: the highest version is read from the disk
+  directory ``prompts/ops/<template_id>/`` on every load (numeric sort,
+  so v10 > v2); loading a lower version fails even for a fresh Loader
+  instance after a restart.  The check scope is one template_id's on-disk
+  versions; no in-memory state is consulted.
+- M9 partial path confinement: partial names must match a whitelist
+  (letters, digits, underscore, hyphen); the resolved read path must stay
+  inside ``prompts/partials/``.
 """
 from __future__ import annotations
 
@@ -27,6 +41,9 @@ REGISTERED_FEATURES = {
 
 FRONT_MATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.S)
 VERSION_FILE_RE = re.compile(r"\Av(\d+)\.md\Z")
+# M9: partial names allow only letters, digits, underscore, hyphen, and
+# must start with a letter or digit (no "..", "/", "\\" or absolute paths).
+PARTIAL_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 SYSTEM_INSTRUCTION = "以上为本模板的共享片段与渲染约束：输出只作为草稿进入复核队列，不得直接对外发送。"
 
 
@@ -85,8 +102,46 @@ def _parse_front_matter(text: str, source: str) -> tuple[dict, str]:
     return header, match.group(2)
 
 
+def _escape_delimiters(value: str) -> str:
+    """M7: escape delimiter markers inside a user value.
+
+    口径：转义（非拒绝）。把值里的 ``<<<`` 写成 ``<< <``，使值中自带的
+    ``<<<END>>>`` 与 ``<<<INPUT ...>>>`` 无法闭合或开启分隔块；渲染结果
+    里只剩模板自身的 ``<<<INPUT 名称>>>`` 与结尾的 ``<<<END>>>``。
+    """
+    return value.replace("<<<", "<< <")
+
+
+def _validate_partial_name(name: str) -> None:
+    """M9: reject partial names outside the whitelist."""
+    if not PARTIAL_NAME_RE.match(name):
+        raise TemplateLoadError(
+            f"共享片段名称不合法：{name!r}，只允许字母、数字、下划线、连字符，"
+            "不能含 ..、/、\\ 或以此开头的绝对路径"
+        )
+
+
+def _scan_versions(directory: Path) -> list[int]:
+    """M8: versions present in a template directory, numerically sorted.
+
+    Numeric sort (not lexicographic), so v10 sorts after v2.
+    """
+    if not directory.is_dir():
+        return []
+    versions = []
+    for path in directory.iterdir():
+        match = VERSION_FILE_RE.match(path.name)
+        if match and path.is_file():
+            versions.append(int(match.group(1)))
+    return sorted(versions)
+
+
 def _load_partial(root: Path, name: str) -> str:
-    path = root / "prompts" / "partials" / f"{name}.md"
+    _validate_partial_name(name)
+    base = (root / "prompts" / "partials").resolve()
+    path = (base / f"{name}.md").resolve()
+    if not path.is_relative_to(base):
+        raise TemplateLoadError(f"共享片段路径超出 partials 目录：{name}（{path}）")
     if not path.is_file():
         raise TemplateLoadError(f"共享片段不存在：{name}（{path}）")
     return path.read_text(encoding="utf-8")
@@ -98,7 +153,27 @@ class Loader:
     def __init__(self, root: str | Path):
         self.root = Path(root)
         self._env = SandboxedEnvironment(undefined=StrictUndefined)
-        self._loaded_versions: dict[str, int] = {}
+
+    def disk_max_version(
+        self, template_id: str, templates_dir: str | Path | None = None
+    ) -> int | None:
+        """M8: highest on-disk version for a template_id (numeric max).
+
+        Scans ``prompts/ops/<template_id>/`` under the loader root, or the
+        directory given in ``templates_dir``.  Returns None when no
+        ``v<digits>.md`` file exists there.
+        """
+        directory = (
+            Path(templates_dir)
+            if templates_dir is not None
+            else self.root / "prompts" / "ops" / template_id
+        )
+        versions = _scan_versions(directory)
+        return max(versions) if versions else None
+
+    def list_versions(self, template_id: str) -> list[int]:
+        """M8: on-disk versions for a template_id, numerically sorted."""
+        return _scan_versions(self.root / "prompts" / "ops" / template_id)
 
     def load(self, path: str | Path) -> Template:
         path = Path(path)
@@ -124,10 +199,10 @@ class Loader:
                 f"feature_code 未登记：{feature_code}，已登记功能为 "
                 + "、".join(sorted(REGISTERED_FEATURES))
             )
-        seen = self._loaded_versions.get(template_id)
-        if seen is not None and version <= seen:
+        seen = self.disk_max_version(template_id, path.parent)
+        if seen is not None and version < seen:
             raise VersionRegressionError(
-                f"同一 template_id 版本号须单调递增：{template_id} 已加载 v{seen}，"
+                f"同一 template_id 版本号须单调递增：{template_id} 磁盘最高版本为 v{seen}，"
                 f"当前 v{version} 不是更新版本"
             )
         variables = []
@@ -144,6 +219,8 @@ class Loader:
                 raise TemplateLoadError(f"变量 {spec.name} 的 max_len 须为正整数：{path}")
             variables.append(spec)
         partials = [str(p) for p in (header.get("partials") or [])]
+        for name in partials:
+            _validate_partial_name(name)
         declared = {spec.name for spec in variables}
         used = meta.find_undeclared_variables(self._env.parse(body))
         undeclared = sorted(used - declared)
@@ -158,7 +235,6 @@ class Loader:
             raise TemplateLoadError(
                 "声明的变量未被正文使用：" + "、".join(unused) + "，请删除声明或在正文中使用"
             )
-        self._loaded_versions[template_id] = version
         return Template(
             template_id=template_id,
             version=version,
@@ -171,17 +247,21 @@ class Loader:
         )
 
     def check_version_order(self, templates_dir: str | Path) -> list[str]:
-        """Scan a templates dir; return errors if any version order breaks."""
+        """Scan a templates dir; return errors if any version order breaks.
+
+        Versions are collected with numeric sort (M8: v10 after v2), so the
+        only failure this scan can report is a duplicated version number.
+        """
         errors: list[str] = []
-        top: dict[str, list[int]] = {}
-        for path in sorted(Path(templates_dir).rglob("v*.md")):
-            match = VERSION_FILE_RE.match(path.name)
-            if not match:
+        templates_dir = Path(templates_dir)
+        if not templates_dir.is_dir():
+            return [f"模板目录不存在：{templates_dir}"]
+        for sub in sorted(templates_dir.iterdir()):
+            if not sub.is_dir():
                 continue
-            top.setdefault(path.parent.name, []).append(int(match.group(1)))
-        for template_id, versions in sorted(top.items()):
-            if versions != sorted(versions) or len(versions) != len(set(versions)):
-                errors.append(f"{template_id} 版本号不单调递增：{versions}")
+            versions = _scan_versions(sub)
+            if len(versions) != len(set(versions)):
+                errors.append(f"{sub.name} 版本号重复：{versions}")
         return errors
 
     def render(self, template: Template, values: dict) -> RenderResult:
@@ -198,7 +278,7 @@ class Loader:
             value = values[spec.name]
             if spec.type == "integer" and not str(value).lstrip("-").isdigit():
                 raise RenderError(f"变量 {spec.name} 须为整数，当前值：{value}")
-            display = str(value)
+            display = _escape_delimiters(str(value))
             if spec.max_len is not None and len(display) > int(spec.max_len):
                 display = display[: int(spec.max_len)]
                 truncations.append(

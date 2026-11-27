@@ -16,9 +16,21 @@ M5: version monotonicity check removed ->
     test_version_regression_raises must fail.
 M6: feature_code registry check removed ->
     test_unknown_feature_code_raises must fail.
+M7: delimiter escaping removed ->
+    test_injected_end_marker_is_escaped must fail (an injected
+    <<<END>>> would close the block early and add a 4th terminator).
+M8: disk-max version check removed ->
+    test_restart_new_loader_still_rejects_low_version must fail (a fresh
+    Loader would load the low version from instance memory alone).
+M9: partial path confinement (resolve check) removed ->
+    test_partial_symlink_escape_rejected_at_render must fail (a symlink
+    pointing outside prompts/partials/ would render).
+M10: partial name whitelist removed ->
+    test_partial_dotdot_name_rejected_at_load must fail (a ".." partial
+    name would load silently).
 
 Run: python3 scripts/mutation_check.py [python]
-Exit 0 only if all 6 mutations are caught.
+Exit 0 only if all 10 mutations are caught.
 """
 from __future__ import annotations
 
@@ -66,7 +78,7 @@ MUTATIONS = [
         "M5",
         "version monotonicity check removed",
         '''            raise VersionRegressionError(
-                f"同一 template_id 版本号须单调递增：{template_id} 已加载 v{seen}，"
+                f"同一 template_id 版本号须单调递增：{template_id} 磁盘最高版本为 v{seen}，"
                 f"当前 v{version} 不是更新版本"
             )''',
         '''            pass  # MUTATED M5''',
@@ -79,6 +91,35 @@ MUTATIONS = [
                 + "、".join(sorted(REGISTERED_FEATURES))
             )''',
         '''            pass  # MUTATED M6''',
+    ),
+    (
+        "M7",
+        "delimiter escaping removed",
+        '''            display = _escape_delimiters(str(value))''',
+        '''            display = str(value)  # MUTATED M7''',
+    ),
+    (
+        "M8",
+        "disk-max version check removed",
+        '''        seen = self.disk_max_version(template_id, path.parent)''',
+        '''        seen = None  # MUTATED M8''',
+    ),
+    (
+        "M9",
+        "partial path confinement removed",
+        '''    if not path.is_relative_to(base):
+        raise TemplateLoadError(f"共享片段路径超出 partials 目录：{name}（{path}）")''',
+        '''    pass  # MUTATED M9''',
+    ),
+    (
+        "M10",
+        "partial name whitelist removed",
+        '''    if not PARTIAL_NAME_RE.match(name):
+        raise TemplateLoadError(
+            f"共享片段名称不合法：{name!r}，只允许字母、数字、下划线、连字符，"
+            "不能含 ..、/、\\\\ 或以此开头的绝对路径"
+        )''',
+        '''    pass  # MUTATED M10''',
     ),
 ]
 

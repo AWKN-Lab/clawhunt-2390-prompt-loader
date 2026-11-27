@@ -4,4 +4,8 @@ M3 CAUGHT (max_len truncation removed): pytest exit 1
 M4 CAUGHT (safety_rules dropped from system message): pytest exit 1
 M5 CAUGHT (version monotonicity check removed): pytest exit 1
 M6 CAUGHT (feature_code registry check removed): pytest exit 1
-MUTATION CHECK: PASS (6/6 mutations caught)
+M7 CAUGHT (delimiter escaping removed): pytest exit 1
+M8 CAUGHT (disk-max version check removed): pytest exit 1
+M9 CAUGHT (partial path confinement removed): pytest exit 1
+M10 CAUGHT (partial name whitelist removed): pytest exit 1
+MUTATION CHECK: PASS (10/10 mutations caught)
