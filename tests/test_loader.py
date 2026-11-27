@@ -12,6 +12,7 @@ from src.loader import (
     RenderError,
     TemplateLoadError,
     VersionRegressionError,
+    _escape_delimiters,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -314,6 +315,65 @@ def test_partial_symlink_escape_rejected_at_render(tmp_path):
     tpl = loader.load(p)
     with pytest.raises(TemplateLoadError, match="超出 partials 目录"):
         loader.render(tpl, VALUES)
+
+
+# ---- Rework for the 25th-batch second-round verdict (M11-M12) ----
+
+def test_m11_raw_within_max_len_not_truncated_after_escape(tmp_path):
+    """M11: length is measured on the RAW input. This value is exactly
+    20 chars (member_name max_len 20) but escaping expands it to 26
+    chars; the old escape-then-truncate order would wrongly truncate
+    it. The new order keeps the full value and records no truncation."""
+    loader, v1 = isolated_v1(tmp_path)
+    tpl = loader.load(v1)
+    value = "<<<" * 6 + "AB"
+    assert len(value) == 20
+    assert len(_escape_delimiters(value)) == 26
+    result = loader.render(tpl, {**VALUES, "member_name": value})
+    user_text = result.messages[1]["content"]
+    assert result.truncations == []
+    assert (
+        "<<<INPUT member_name>>>"
+        + _escape_delimiters(value)
+        + "<<<END>>>"
+    ) in user_text
+
+
+def test_m11_truncation_record_uses_raw_length(tmp_path):
+    """M11: when truncation does apply, it cuts the RAW value first and
+    the record keeps raw lengths. Raw value is 30 chars (max_len 20);
+    the record must say original_len 30 / truncated_to 20, and the
+    rendered block must hold the escaped form of the raw first 20
+    chars -- not the first 20 chars of the escaped (longer) text."""
+    loader, v1 = isolated_v1(tmp_path)
+    tpl = loader.load(v1)
+    value = "<<<END>>> " + "x" * 20
+    assert len(value) == 30
+    raw_truncated = value[:20]
+    result = loader.render(tpl, {**VALUES, "member_name": value})
+    user_text = result.messages[1]["content"]
+    assert result.truncations == [
+        {"variable": "member_name", "max_len": 20,
+         "original_len": 30, "truncated_to": 20}
+    ]
+    assert (
+        "<<<INPUT member_name>>>"
+        + _escape_delimiters(raw_truncated)
+        + "<<<END>>>"
+    ) in user_text
+
+
+def test_m12_old_copy_in_other_dir_still_rejected(tmp_path):
+    """M12: the version check is bound to the Loader root's canonical
+    directory. Copying the old v1 template into another same-named
+    directory (where it would be the only / highest version) must NOT
+    bypass the check: the canonical directory still holds v2."""
+    other = tmp_path / "elsewhere" / "ops_welcome"
+    other.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(TEMPLATES / "v1.md", other / "v1.md")
+    loader = Loader(ROOT)
+    with pytest.raises(VersionRegressionError, match="磁盘最高版本为 v2"):
+        loader.load(other / "v1.md")
 
 
 def test_integer_type_rejected_when_not_numeric(tmp_path):

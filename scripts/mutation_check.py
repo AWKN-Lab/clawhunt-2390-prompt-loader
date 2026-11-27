@@ -28,9 +28,16 @@ M9: partial path confinement (resolve check) removed ->
 M10: partial name whitelist removed ->
     test_partial_dotdot_name_rejected_at_load must fail (a ".." partial
     name would load silently).
+M11: escape-then-truncate order restored ->
+    test_m11_raw_within_max_len_not_truncated_after_escape must fail
+    (a raw input within max_len would be truncated once escaping
+    expanded it past max_len).
+M12: version scan rebound to the caller-supplied path.parent ->
+    test_m12_old_copy_in_other_dir_still_rejected must fail (an old
+    template copied into another same-named directory would load).
 
 Run: python3 scripts/mutation_check.py [python]
-Exit 0 only if all 10 mutations are caught.
+Exit 0 only if all 12 mutations are caught.
 """
 from __future__ import annotations
 
@@ -65,8 +72,8 @@ MUTATIONS = [
     (
         "M3",
         "max_len truncation removed",
-        '''                display = display[: int(spec.max_len)]''',
-        '''                display = display  # MUTATED M3''',
+        '''                truncated = raw[: int(spec.max_len)]''',
+        '''                truncated = raw  # MUTATED M3''',
     ),
     (
         "M4",
@@ -95,13 +102,13 @@ MUTATIONS = [
     (
         "M7",
         "delimiter escaping removed",
-        '''            display = _escape_delimiters(str(value))''',
-        '''            display = str(value)  # MUTATED M7''',
+        '''            display = _escape_delimiters(truncated)''',
+        '''            display = truncated  # MUTATED M7''',
     ),
     (
         "M8",
         "disk-max version check removed",
-        '''        seen = self.disk_max_version(template_id, path.parent)''',
+        '''        seen = self.disk_max_version(template_id)''',
         '''        seen = None  # MUTATED M8''',
     ),
     (
@@ -120,6 +127,20 @@ MUTATIONS = [
             "不能含 ..、/、\\\\ 或以此开头的绝对路径"
         )''',
         '''    pass  # MUTATED M10''',
+    ),
+    (
+        "M11",
+        "escape-then-truncate order restored (M11)",
+        '''            display = _escape_delimiters(truncated)''',
+        '''            display = _escape_delimiters(raw)  # MUTATED M11
+            if spec.max_len is not None and len(display) > int(spec.max_len):
+                display = display[: int(spec.max_len)]''',
+    ),
+    (
+        "M12",
+        "version scan rebound to caller path.parent (M12)",
+        '''        seen = self.disk_max_version(template_id)''',
+        '''        seen = max(_scan_versions(path.parent), default=None)  # MUTATED M12''',
     ),
 ]
 

@@ -13,11 +13,22 @@ Security posture (GPT round 25, M7-M9):
 - M7 delimiter injection: user values are escaped before wrapping, so a
   value containing ``<<<END>>>`` or ``<<<INPUT ...>>>`` cannot close or
   open a delimiter block (escape, not reject).
+- M11 truncation-before-escape: length is measured on the RAW input.
+  A value is truncated to max_len first, then the truncated piece is
+  escaped; escape expansion (``<<<`` -> ``<< <``) never counts toward
+  max_len, so a raw input within max_len is never truncated, and the
+  truncation record keeps original_len (raw) and truncated_to (raw
+  length after truncation).
 - M8 disk version check: the highest version is read from the disk
   directory ``prompts/ops/<template_id>/`` on every load (numeric sort,
   so v10 > v2); loading a lower version fails even for a fresh Loader
   instance after a restart.  The check scope is one template_id's on-disk
   versions; no in-memory state is consulted.
+- M12 canonical version directory: the version scan is bound to the
+  canonical template directory under the Loader root
+  (``<root>/prompts/ops/<template_id>/``), never to the directory of
+  the path the caller passed to load(). Copying an old template into
+  another same-named directory therefore cannot bypass the check.
 - M9 partial path confinement: partial names must match a whitelist
   (letters, digits, underscore, hyphen); the resolved read path must stay
   inside ``prompts/partials/``.
@@ -154,21 +165,16 @@ class Loader:
         self.root = Path(root)
         self._env = SandboxedEnvironment(undefined=StrictUndefined)
 
-    def disk_max_version(
-        self, template_id: str, templates_dir: str | Path | None = None
-    ) -> int | None:
-        """M8: highest on-disk version for a template_id (numeric max).
+    def disk_max_version(self, template_id: str) -> int | None:
+        """M8/M12: highest on-disk version for a template_id (numeric max).
 
-        Scans ``prompts/ops/<template_id>/`` under the loader root, or the
-        directory given in ``templates_dir``.  Returns None when no
-        ``v<digits>.md`` file exists there.
+        M12: the scan is always bound to the canonical directory under
+        this Loader's root (``<root>/prompts/ops/<template_id>/``). The
+        caller cannot redirect it by passing a path in another
+        directory; there is deliberately no directory parameter.
+        Returns None when no ``v<digits>.md`` file exists there.
         """
-        directory = (
-            Path(templates_dir)
-            if templates_dir is not None
-            else self.root / "prompts" / "ops" / template_id
-        )
-        versions = _scan_versions(directory)
+        versions = _scan_versions(self.root / "prompts" / "ops" / template_id)
         return max(versions) if versions else None
 
     def list_versions(self, template_id: str) -> list[int]:
@@ -199,7 +205,10 @@ class Loader:
                 f"feature_code 未登记：{feature_code}，已登记功能为 "
                 + "、".join(sorted(REGISTERED_FEATURES))
             )
-        seen = self.disk_max_version(template_id, path.parent)
+        # M12: version check is bound to the canonical directory under
+        # this Loader's root, never to path.parent: an old template
+        # copied into another same-named directory cannot bypass it.
+        seen = self.disk_max_version(template_id)
         if seen is not None and version < seen:
             raise VersionRegressionError(
                 f"同一 template_id 版本号须单调递增：{template_id} 磁盘最高版本为 v{seen}，"
@@ -278,17 +287,23 @@ class Loader:
             value = values[spec.name]
             if spec.type == "integer" and not str(value).lstrip("-").isdigit():
                 raise RenderError(f"变量 {spec.name} 须为整数，当前值：{value}")
-            display = _escape_delimiters(str(value))
-            if spec.max_len is not None and len(display) > int(spec.max_len):
-                display = display[: int(spec.max_len)]
+            # M11: length is measured on the RAW input. Truncate first,
+            # then escape the truncated piece: escape expansion never
+            # counts toward max_len, and the truncation record keeps
+            # the raw lengths (original_len / truncated_to).
+            raw = str(value)
+            truncated = raw
+            if spec.max_len is not None and len(raw) > int(spec.max_len):
+                truncated = raw[: int(spec.max_len)]
                 truncations.append(
                     {
                         "variable": spec.name,
                         "max_len": int(spec.max_len),
-                        "original_len": len(str(value)),
-                        "truncated_to": len(display),
+                        "original_len": len(raw),
+                        "truncated_to": len(truncated),
                     }
                 )
+            display = _escape_delimiters(truncated)
             wrapped[spec.name] = f"<<<INPUT {spec.name}>>>{display}<<<END>>>"
         user_text = self._env.from_string(template.body).render(wrapped)
         safety_text = _load_partial(self.root, "safety_rules")

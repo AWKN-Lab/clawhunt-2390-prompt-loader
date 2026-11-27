@@ -8,4 +8,6 @@ M7 CAUGHT (delimiter escaping removed): pytest exit 1
 M8 CAUGHT (disk-max version check removed): pytest exit 1
 M9 CAUGHT (partial path confinement removed): pytest exit 1
 M10 CAUGHT (partial name whitelist removed): pytest exit 1
-MUTATION CHECK: PASS (10/10 mutations caught)
+M11 CAUGHT (escape-then-truncate order restored (M11)): pytest exit 1
+M12 CAUGHT (version scan rebound to caller path.parent (M12)): pytest exit 1
+MUTATION CHECK: PASS (12/12 mutations caught)
