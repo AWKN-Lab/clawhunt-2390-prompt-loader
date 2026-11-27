@@ -1,0 +1,7 @@
+M1 CAUGHT (undeclared-variable check removed): pytest exit 1
+M2 CAUGHT (required-variable check removed): pytest exit 1
+M3 CAUGHT (max_len truncation removed): pytest exit 1
+M4 CAUGHT (safety_rules dropped from system message): pytest exit 1
+M5 CAUGHT (version monotonicity check removed): pytest exit 1
+M6 CAUGHT (feature_code registry check removed): pytest exit 1
+MUTATION CHECK: PASS (6/6 mutations caught)
